@@ -1,6 +1,7 @@
 "use server";
 
-import { db } from "@/lib/prisma";
+import { db } from "@/lib/firebase";
+import { doc, getDoc, updateDoc } from "firebase/firestore";
 import { currentUser, auth } from "@clerk/nextjs/server";
 import { headers } from "next/headers";
 interface UpdateUserData {
@@ -11,57 +12,33 @@ interface UpdateUserData {
 }
 
 export async function updateUser(data: UpdateUserData) {
-    const user = await currentUser();
-   console.log("✅ Clerk currentUser:", user);
+  const user = await currentUser();
+  console.log("✅ Clerk currentUser:", user);
 
-   if (!user) {
-     console.error("❌ No authenticated Clerk user.");
-     throw new Error("User not authenticated");
-   }
-  const dbUser = await db.user.findUnique({
-    where: { clerkUserId: user.id },
-  });
-
-  if (!dbUser) {
-    throw new Error("User not found in database");
+  if (!user) {
+    console.error("❌ No authenticated Clerk user.");
+    throw new Error("User not authenticated");
   }
 
+  // Firestore Logic
   try {
-    const result = await db.$transaction(async (tx) => {
-      let industryInsight = await tx.industryInsight.findUnique({
-        where: { industry: data.industry },
-      });
+    const userDocRef = doc(db, "users", user.id);
+    const userSnapshot = await getDoc(userDocRef);
 
-      if (!industryInsight) {
-        industryInsight = await tx.industryInsight.create({
-          data: {
-            industry: data.industry,
-            growthRate: 0,
-            demandLevel: "MEDIUM",
-            salaryRanges: [],
-            topSkills: [],
-            marketOutlook: "STABLE",
-            keyTrends: [],
-            recommendedSkills: [],
-            lastUpdated: new Date(),
-            nextUpdate: new Date(),
-          },
-        });
-      }
+    if (!userSnapshot.exists()) {
+      throw new Error("User not found in Firestore");
+    }
 
-      const updatedUser = await tx.user.update({
-        where: { id: dbUser.id },
-        data: {
-          industry: data.industry,
-          experience: data.experience,
-          bio: data.bio,
-          skills: Array.isArray(data.skills) ? data.skills : [],
-        },
-      });
-      return { updatedUser, industryInsight };
+    // We only update the User document. Industry insights are no longer persisted.
+    await updateDoc(userDocRef, {
+      industry: data.industry,
+      experience: data.experience,
+      bio: data.bio,
+      skills: Array.isArray(data.skills) ? data.skills : [],
+      updatedAt: new Date().toISOString(),
     });
 
-    return result;
+    return { updatedUser: { ...userSnapshot.data(), ...data } };
   } catch (error: any) {
     console.error("Error updating user:", error);
     throw new Error(error.message || "Failed to update user onboarding info");
@@ -89,30 +66,31 @@ export async function getUserOnboardingStatus(): Promise<{
   if (!userId) {
     console.warn("User not authenticated");
     console.log(userId);
-    return {isAuthenticated:false, isOnboarded: false };
-  }
-
-  const dbUser = await db.user.findUnique({
-    where: { clerkUserId: userId },
-    select: {
-      industry: true,
-      experience: true,
-      bio: true,
-      skills: true,
-    },
-  });
-
-  if (!dbUser) {
-    console.warn("User not found in DB");
     return { isAuthenticated: false, isOnboarded: false };
   }
 
-  const isOnboarded =
-    !!dbUser.industry &&
-    dbUser.experience !== null &&
-    dbUser.bio !== null &&
-    Array.isArray(dbUser.skills) &&
-    dbUser.skills.length > 0;
+  // Firestore Logic
+  try {
+    const userDocRef = doc(db, "users", userId);
+    const userSnapshot = await getDoc(userDocRef);
 
-  return { isAuthenticated: true, isOnboarded };
+    if (!userSnapshot.exists()) {
+      console.warn("User not found in Firestore");
+      return { isAuthenticated: false, isOnboarded: false };
+    }
+
+    const userData = userSnapshot.data();
+
+    const isOnboarded =
+      !!userData.industry &&
+      userData.experience !== null &&
+      userData.bio !== null &&
+      Array.isArray(userData.skills) &&
+      userData.skills.length > 0;
+
+    return { isAuthenticated: true, isOnboarded };
+  } catch (error) {
+    console.error("Error checking onboarding status:", error);
+    return { isAuthenticated: false, isOnboarded: false };
+  }
 }

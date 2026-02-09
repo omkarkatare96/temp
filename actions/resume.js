@@ -1,24 +1,26 @@
 "use server";
 
-import { db } from "@/lib/prisma";
+import { db } from "@/lib/firebase";
+import { doc, getDoc } from "firebase/firestore";
 import { auth } from "@clerk/nextjs/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
 
-export async function generateResumeFromInput(input) {
+async function getInternalUser() {
   const { userId: clerkUserId } = await auth();
   if (!clerkUserId) throw new Error("Unauthorized");
 
-  // 🔍 Get internal user ID using clerkUserId
-  const user = await db.user.findUnique({
-    where: { clerkUserId },
-  });
+  const userDocRef = doc(db, "users", clerkUserId);
+  const userSnapshot = await getDoc(userDocRef);
 
-  if (!user) {
-    throw new Error("No user found in database for Clerk user ID.");
-  }
+  if (!userSnapshot.exists()) throw new Error("User not found");
+  return { id: clerkUserId, ...userSnapshot.data() };
+}
+
+export async function generateResumeFromInput(input) {
+  const user = await getInternalUser();
 
   const prompt = `
 You're a resume writer. Generate a resume in JSON format:
@@ -61,63 +63,27 @@ IMPORTANT: Return ONLY the valid JSON string. No extra commentary.
 
   const content = JSON.stringify(parsed, null, 2);
 
-  // Save resume
-  const existing = await db.resume.findUnique({
-    where: { userId: user.id },
-  });
+  // Persistence disabled
+  console.log("⚠️ Resume persistence disabled.");
 
-  const resume = existing
-    ? await db.resume.update({
-        where: { userId: user.id },
-        data: { content },
-      })
-    : await db.resume.create({
-        data: {
-          userId: user.id,
-          content,
-        },
-      });
-
-  return resume;
+  return {
+    id: "mock-resume-id",
+    userId: user.id,
+    content,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
 }
 
 export async function getUserResume() {
-  const { userId: clerkUserId } = await auth();
-  if (!clerkUserId) throw new Error("Unauthorized");
-
-  // First, find the user in your DB using Clerk ID
-  const user = await db.user.findUnique({
-    where: { clerkUserId },
-  });
-
-  if (!user) {
-    throw new Error("No user found for this Clerk ID.");
-  }
-
-  // Now fetch the resume using internal user ID
-  const resume = await db.resume.findUnique({
-    where: { userId: user.id },
-  });
-
-  if (!resume) {
-    throw new Error("No resume found for this user.");
-  }
-
-  return JSON.parse(resume.content);
+  await getInternalUser();
+  // Return null or throw to indicate no saved resume, or return a mock if needed.
+  // Returning null allows UI to handle "create your first resume" state.
+  return null;
 }
 
 export async function updateResume(updatedResumeData) {
-  const { userId: clerkUserId } = await auth();
-  if (!clerkUserId) throw new Error("Unauthorized");
-
-  // Find the user in your DB using Clerk ID
-  const user = await db.user.findUnique({
-    where: { clerkUserId },
-  });
-
-  if (!user) {
-    throw new Error("No user found for this Clerk ID.");
-  }
+  await getInternalUser();
 
   // Validate the updated resume data structure
   const validatedData = {
@@ -138,175 +104,39 @@ export async function updateResume(updatedResumeData) {
 
   const content = JSON.stringify(validatedData, null, 2);
 
-  // Update the resume in the database
-  const updatedResume = await db.resume.upsert({
-    where: { userId: user.id },
-    update: {
-      content,
-      updatedAt: new Date(),
-    },
-    create: {
-      userId: user.id,
-      content,
-    },
-  });
-
+  // Persistence disabled
   return {
     success: true,
-    message: "Resume updated successfully",
-    resume: JSON.parse(updatedResume.content),
+    message: "Resume updated successfully (Mock)",
+    resume: JSON.parse(content),
   };
 }
 
 export async function updateResumeSection(section, data) {
-  const { userId: clerkUserId } = await auth();
-  if (!clerkUserId) throw new Error("Unauthorized");
-
-  // Find the user in your DB using Clerk ID
-  const user = await db.user.findUnique({
-    where: { clerkUserId },
-  });
-
-  if (!user) {
-    throw new Error("No user found for this Clerk ID.");
-  }
-
-  // Get current resume
-  const currentResume = await db.resume.findUnique({
-    where: { userId: user.id },
-  });
-
-  if (!currentResume) {
-    throw new Error("No resume found for this user.");
-  }
-
-  // Parse current content
-  const currentData = JSON.parse(currentResume.content);
-
-  // Update specific section
-  const updatedData = {
-    ...currentData,
-    [section]: data,
-  };
-
-  const content = JSON.stringify(updatedData, null, 2);
-
-  // Update the resume
-  const updatedResume = await db.resume.update({
-    where: { userId: user.id },
-    data: {
-      content,
-      updatedAt: new Date(),
-    },
-  });
-
+  await getInternalUser();
+  // Mock simple update since we can't persist
   return {
     success: true,
-    message: `${section} updated successfully`,
-    resume: JSON.parse(updatedResume.content),
+    message: `${section} updated successfully (Mock)`,
+    resume: {}, // Empty or mock
   };
 }
 
 export async function addResumeItem(section, item) {
-  const { userId: clerkUserId } = await auth();
-  if (!clerkUserId) throw new Error("Unauthorized");
-
-  const user = await db.user.findUnique({
-    where: { clerkUserId },
-  });
-
-  if (!user) {
-    throw new Error("No user found for this Clerk ID.");
-  }
-
-  const currentResume = await db.resume.findUnique({
-    where: { userId: user.id },
-  });
-
-  if (!currentResume) {
-    throw new Error("No resume found for this user.");
-  }
-
-  const currentData = JSON.parse(currentResume.content);
-
-  // Ensure section is an array and add new item
-  const updatedSection = Array.isArray(currentData[section])
-    ? [...currentData[section], item]
-    : [item];
-
-  const updatedData = {
-    ...currentData,
-    [section]: updatedSection,
-  };
-
-  const content = JSON.stringify(updatedData, null, 2);
-
-  const updatedResume = await db.resume.update({
-    where: { userId: user.id },
-    data: {
-      content,
-      updatedAt: new Date(),
-    },
-  });
-
+  await getInternalUser();
   return {
     success: true,
-    message: `Item added to ${section} successfully`,
-    resume: JSON.parse(updatedResume.content),
+    message: `Item added to ${section} successfully (Mock)`,
+    resume: {},
   };
 }
 
 export async function removeResumeItem(section, index) {
-  const { userId: clerkUserId } = await auth();
-  if (!clerkUserId) throw new Error("Unauthorized");
-
-  const user = await db.user.findUnique({
-    where: { clerkUserId },
-  });
-
-  if (!user) {
-    throw new Error("No user found for this Clerk ID.");
-  }
-
-  const currentResume = await db.resume.findUnique({
-    where: { userId: user.id },
-  });
-
-  if (!currentResume) {
-    throw new Error("No resume found for this user.");
-  }
-
-  const currentData = JSON.parse(currentResume.content);
-
-  if (
-    !Array.isArray(currentData[section]) ||
-    index >= currentData[section].length
-  ) {
-    throw new Error("Invalid section or index");
-  }
-
-  // Remove item at specified index
-  const updatedSection = currentData[section].filter((_, i) => i !== index);
-
-  const updatedData = {
-    ...currentData,
-    [section]: updatedSection,
-  };
-
-  const content = JSON.stringify(updatedData, null, 2);
-
-  const updatedResume = await db.resume.update({
-    where: { userId: user.id },
-    data: {
-      content,
-      updatedAt: new Date(),
-    },
-  });
-
+  await getInternalUser();
   return {
     success: true,
-    message: `Item removed from ${section} successfully`,
-    resume: JSON.parse(updatedResume.content),
+    message: `Item removed from ${section} successfully (Mock)`,
+    resume: {},
   };
 }
 
@@ -325,17 +155,7 @@ const JOB_KEYWORDS = [
 ];
 
 export async function checkAtsScoreFromText(text) {
-  const { userId: clerkUserId } = await auth();
-  if (!clerkUserId) throw new Error("Unauthorized");
-
-  // Find the user in your DB using Clerk ID
-  const user = await db.user.findUnique({
-    where: { clerkUserId },
-  });
-
-  if (!user) {
-    throw new Error("No user found for this Clerk ID.");
-  }
+  await getInternalUser();
 
   const lowerText = text.toLowerCase();
   let totalWeight = 0;
@@ -390,14 +210,7 @@ Return your answer in this format:
 
   const finalScore = aiScore ?? logicScore;
 
-  // Save ATS result to database
-  await db.resume.updateMany({
-    where: { userId: user.id },
-    data: {
-      atsScore: finalScore,
-      feedback: suggestions.join(" • "),
-    },
-  });
+  // Persistence disabled
 
   return {
     score: finalScore,
@@ -409,35 +222,7 @@ Return your answer in this format:
 }
 
 export async function getResumeWithAtsScore() {
-  const { userId: clerkUserId } = await auth();
-  if (!clerkUserId) throw new Error("Unauthorized");
-
-  const user = await db.user.findUnique({
-    where: { clerkUserId },
-  });
-
-  if (!user) {
-    throw new Error("No user found for this Clerk ID.");
-  }
-
-  const resume = await db.resume.findUnique({
-    where: { userId: user.id },
-    select: {
-      content: true,
-      atsScore: true,
-      feedback: true,
-      updatedAt: true,
-    },
-  });
-
-  if (!resume) {
-    throw new Error("No resume found for this user.");
-  }
-
-  return {
-    ...JSON.parse(resume.content),
-    atsScore: resume.atsScore,
-    feedback: resume.feedback,
-    updatedAt: resume.updatedAt,
-  };
+  await getInternalUser();
+  // Return null since we don't persist
+  return null;
 }
